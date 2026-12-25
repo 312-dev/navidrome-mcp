@@ -294,7 +294,7 @@ const searchShape = {
     })
     .optional()
     .describe(
-      "Exclude everything the last N revisions of ONE rolling playlist used, so it moves on rather than repeating itself. Scoped to that playlist: what a different rolling list used is not excluded.",
+      "Set this on every search that feeds a rolling playlist. Songs any rolling playlist used in the last REPEAT_WINDOW_DAYS (default 21) days are left out, and never-used songs come first, then the longest-rested. With the window set to 0, only the last N revisions of the named playlist are excluded.",
     ),
   max_per_artist: z.number().int().optional().describe("Cap tracks per artist. Use 1-2 for playlists."),
   max_per_album: z.number().int().optional(),
@@ -898,7 +898,7 @@ server.registerTool(
             tracks: r.trackIds.length,
           })),
           rotation_note:
-            "Pass exclude_recent_runs to search_tracks, naming the playlist you are about to write and how many of its past revisions to skip (6 suits an hourly list), so it moves on instead of repeating itself.",
+            "Pass exclude_recent_runs to search_tracks, naming the playlist you are about to write, so songs used lately by any rolling playlist are left out.",
         },
       );
     },

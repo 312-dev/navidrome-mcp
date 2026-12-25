@@ -19,7 +19,8 @@
     "typecheck": "tsc --noEmit",
     "check:vocab": "tsx scripts/check-vocabulary.ts",
     "check:dedupe": "tsx scripts/check-dedupe.ts",
-    "check:source": "tsx scripts/check-source.ts"
+    "check:source": "tsx scripts/check-source.ts",
+    "check:repeats": "tsx scripts/check-repeats.ts"
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.27.0",

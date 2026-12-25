@@ -230,8 +230,13 @@ playlist carries that title yet. A generator that renamed its own output instead
 track of it and make a new one on the next run, and nobody notices that until the sidebar
 holds forty near-identical lists.
 
-`search_tracks`'s `exclude_recent_runs` keeps a rolling playlist off its own recent tracks.
-It is scoped to one playlist, so the hourly daylist moving fast does not starve the others.
+`search_tracks`'s `exclude_recent_runs` marks a search as feeding a rolling playlist. Songs any
+rolling playlist used in the last `REPEAT_WINDOW_DAYS` days (default 21) are left out, never-used
+songs come first, then the longest-rested; A search narrowed by mood, vibe, time, genre or the like
+returns short instead, so the caller can widen it; a search with nothing left to drop is filled to 40
+from the longest-rested songs inside the window. Songs are matched by artist and title, so the history holds
+across server id changes and duplicate copies. It is kept for 180 days. With `REPEAT_WINDOW_DAYS=0`,
+only the last `runs` revisions of the named playlist are excluded.
 
 ## Configuration
 

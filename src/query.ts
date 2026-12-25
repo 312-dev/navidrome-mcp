@@ -14,7 +14,7 @@
  */
 
 import type { Store, Track } from "./store.js";
-import { norm } from "./listenbrainz.js";
+import { norm, songKey } from "./listenbrainz.js";
 import type { TempoFeel, VocalKind } from "./moodspace.js";
 import { canonicalise } from "./vocabulary.js";
 
@@ -75,7 +75,7 @@ export interface SearchParams {
   fits_time?: string;
   include_missing?: boolean;
   exclude_track_ids?: string[];
-  /** Rotation guard: what one rolling playlist's own recent revisions used. */
+  /** Set when the search is for a rolling playlist; turns on repeat prevention. */
   exclude_recent_runs?: { playlist: string; runs: number };
   max_per_artist?: number;
   max_per_album?: number;
@@ -146,10 +146,12 @@ export function search(store: Store, p: SearchParams): { total: number; tracks: 
   const nowSec = Math.floor(now / 1000);
 
   const excluded = new Set(p.exclude_track_ids ?? []);
-  const rotation = p.exclude_recent_runs;
-  if (rotation?.playlist && rotation.runs > 0) {
-    for (const id of store.recentRunTrackIds(rotation.playlist, rotation.runs)) excluded.add(id);
-  }
+  const rotation = p.exclude_recent_runs?.playlist ? p.exclude_recent_runs : undefined;
+  // With a repeat window the history of every playlist counts, by age. Without
+  // one, only the named playlist's own last revisions are skipped.
+  const window = rotation ? repeatWindowDays() : 0;
+  const ownKeys =
+    rotation && !window ? store.recentRunKeys(rotation.playlist, rotation.runs) : new Set<string>();
 
   const qTerms = p.query ? norm(p.query).split(" ").filter(Boolean) : [];
   const decadeSet = new Set(
@@ -164,6 +166,7 @@ export function search(store: Store, p: SearchParams): { total: number; tracks: 
   for (const t of store.tracks) {
     if (!p.include_missing && t.missing) continue;
     if (excluded.has(t.id)) continue;
+    if (ownKeys.size && ownKeys.has(songKey(t.artist, t.title))) continue;
 
     if (qTerms.length) {
       const hay = `${norm(t.title)} ${norm(t.artist)} ${norm(t.album)} ${t.tags
@@ -284,7 +287,8 @@ export function search(store: Store, p: SearchParams): { total: number; tracks: 
   }
 
   const total = out.length;
-  const sorted = sortTracks(out, p, store, nowSec);
+  let sorted = sortTracks(out, p, store, nowSec);
+  if (window) sorted = freshestFirst(sorted, store.lastUsed(), window, now, canWiden(p) ? 0 : MIN_POOL);
   const diversified = diversify(sorted, p.max_per_artist, p.max_per_album);
   const offset = p.offset ?? 0;
   const limit = p.limit ?? 50;
@@ -399,6 +403,63 @@ function sortTracks(list: Track[], p: SearchParams, store: Store, nowSec: number
       return scored.map((x) => x.t);
     }
   }
+}
+
+/**
+ * A search with nothing left to widen is filled up to this many candidates from
+ * the longest-rested songs inside the repeat window.
+ */
+const MIN_POOL = 40;
+
+/**
+ * Whether the caller narrowed the search by taste, and so can drop a filter and
+ * ask again. Energy and the other numeric ranges are not counted: a caller that
+ * holds a playlist to an energy band cannot widen it.
+ */
+function canWiden(p: SearchParams): boolean {
+  return Boolean(
+    p.query || p.fits_time || p.moods?.length || p.mood_vibes?.length || p.vibes?.length ||
+    p.tags?.length || p.genres?.length || p.artists?.length || p.albums?.length || p.decades?.length,
+  );
+}
+
+/** Days a song stays out of every rolling playlist once one has used it. */
+function repeatWindowDays(): number {
+  const n = Number(process.env.REPEAT_WINDOW_DAYS ?? 21);
+  return Number.isFinite(n) && n > 0 ? n : 0;
+}
+
+/**
+ * Order candidates for a rolling playlist: songs never used come first, then
+ * songs by how long ago they were used. Songs inside the window are held back,
+ * except to make up `fillTo` candidates. One copy of each song survives.
+ */
+function freshestFirst(
+  list: Track[],
+  lastUsed: Map<string, number>,
+  windowDays: number,
+  now: number,
+  fillTo: number,
+): Track[] {
+  const seen = new Set<string>();
+  const fresh: Track[] = [];
+  const used: { t: Track; at: number }[] = [];
+  for (const t of list) {
+    const key = songKey(t.artist, t.title);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    const at = lastUsed.get(key);
+    if (at === undefined) fresh.push(t);
+    else used.push({ t, at });
+  }
+  // By whole days, so songs used the same day keep their shuffled order.
+  used.sort((a, b) => Math.floor(a.at / DAY_MS) - Math.floor(b.at / DAY_MS));
+  const rested = used.filter((u) => now - u.at >= windowDays * DAY_MS).map((u) => u.t);
+  const out = [...fresh, ...rested];
+  if (out.length < fillTo) {
+    out.push(...used.filter((u) => now - u.at < windowDays * DAY_MS).map((u) => u.t).slice(0, fillTo - out.length));
+  }
+  return out;
 }
 
 /** Cap tracks per artist/album while preserving the incoming order. */

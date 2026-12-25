@@ -213,6 +213,15 @@ function matchKey(artist, track) {
 function norm(s) {
   return s.toLowerCase().normalize("NFKD").replace(/[̀-ͯ]/g, "").replace(/\((feat|ft|with)\.?[^)]*\)/g, "").replace(/\[(feat|ft|with)\.?[^\]]*\]/g, "").replace(/\s-\s.*(remaster|remastered|mix|version|edit|mono|stereo|live).*$/g, "").replace(/\((\d{4}\s+)?(remaster|remastered|mono|stereo)[^)]*\)/g, "").replace(/[‘’“”]/g, "'").replace(/[^a-z0-9]+/g, " ").trim();
 }
+function songKey(artist, title) {
+  let t = title;
+  for (; ; ) {
+    const cut = t.replace(/\s*(\([^()]*\)|\[[^[\]]*\])\s*$/, "");
+    if (cut === t || !cut.trim()) break;
+    t = cut;
+  }
+  return `${primaryArtist(artist)}\0${norm(t) || t.toLowerCase()}`;
+}
 function primaryArtist(s) {
   return norm(
     s.split(/\s*[•;]\s*|\s*&\s*|\s+(?:feat|ft|with)\.?\s+|\s*,\s*/i)[0] ?? s
@@ -903,10 +912,9 @@ function search(store2, p) {
   const now = Date.now();
   const nowSec = Math.floor(now / 1e3);
   const excluded = new Set(p.exclude_track_ids ?? []);
-  const rotation = p.exclude_recent_runs;
-  if (rotation?.playlist && rotation.runs > 0) {
-    for (const id of store2.recentRunTrackIds(rotation.playlist, rotation.runs)) excluded.add(id);
-  }
+  const rotation = p.exclude_recent_runs?.playlist ? p.exclude_recent_runs : void 0;
+  const window = rotation ? repeatWindowDays() : 0;
+  const ownKeys = rotation && !window ? store2.recentRunKeys(rotation.playlist, rotation.runs) : /* @__PURE__ */ new Set();
   const qTerms = p.query ? norm(p.query).split(" ").filter(Boolean) : [];
   const decadeSet = new Set(
     (p.decades ?? []).map((d) => Number(String(d).replace(/[^0-9]/g, ""))).filter(Boolean)
@@ -919,6 +927,7 @@ function search(store2, p) {
   for (const t of store2.tracks) {
     if (!p.include_missing && t.missing) continue;
     if (excluded.has(t.id)) continue;
+    if (ownKeys.size && ownKeys.has(songKey(t.artist, t.title))) continue;
     if (qTerms.length) {
       const hay = `${norm(t.title)} ${norm(t.artist)} ${norm(t.album)} ${t.tags.map((x) => x.name).join(" ")}`;
       if (!qTerms.every((term) => hay.includes(term))) continue;
@@ -997,7 +1006,8 @@ function search(store2, p) {
     out.push(t);
   }
   const total = out.length;
-  const sorted = sortTracks(out, p, store2, nowSec);
+  let sorted = sortTracks(out, p, store2, nowSec);
+  if (window) sorted = freshestFirst(sorted, store2.lastUsed(), window, now, canWiden(p) ? 0 : MIN_POOL);
   const diversified = diversify(sorted, p.max_per_artist, p.max_per_album);
   const offset = p.offset ?? 0;
   const limit = p.limit ?? 50;
@@ -1069,6 +1079,36 @@ function sortTracks(list, p, store2, nowSec) {
       return scored.map((x) => x.t);
     }
   }
+}
+var MIN_POOL = 40;
+function canWiden(p) {
+  return Boolean(
+    p.query || p.fits_time || p.moods?.length || p.mood_vibes?.length || p.vibes?.length || p.tags?.length || p.genres?.length || p.artists?.length || p.albums?.length || p.decades?.length
+  );
+}
+function repeatWindowDays() {
+  const n = Number(process.env.REPEAT_WINDOW_DAYS ?? 21);
+  return Number.isFinite(n) && n > 0 ? n : 0;
+}
+function freshestFirst(list, lastUsed, windowDays, now, fillTo) {
+  const seen = /* @__PURE__ */ new Set();
+  const fresh = [];
+  const used = [];
+  for (const t of list) {
+    const key = songKey(t.artist, t.title);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    const at = lastUsed.get(key);
+    if (at === void 0) fresh.push(t);
+    else used.push({ t, at });
+  }
+  used.sort((a, b) => Math.floor(a.at / DAY_MS) - Math.floor(b.at / DAY_MS));
+  const rested = used.filter((u) => now - u.at >= windowDays * DAY_MS).map((u) => u.t);
+  const out = [...fresh, ...rested];
+  if (out.length < fillTo) {
+    out.push(...used.filter((u) => now - u.at < windowDays * DAY_MS).map((u) => u.t).slice(0, fillTo - out.length));
+  }
+  return out;
 }
 function diversify(list, maxArtist, maxAlbum) {
   if (!maxArtist && !maxAlbum) return list;
@@ -1357,6 +1397,7 @@ function moodDiagnosis(total, labelled, anyMoodTag) {
 }
 
 // src/store.ts
+var HISTORY_DAYS = 180;
 var SNAPSHOT_VERSION = 9;
 var MIGRATABLE_HISTORY = /* @__PURE__ */ new Set([8]);
 function log2(msg) {
@@ -1500,6 +1541,7 @@ var Store = class {
         };
       });
       this.build(s.songs ?? []);
+      this.keyRuns();
       if (migrating) {
         log2(
           `snapshot: v${s.version} migrated for its ${this.listens.length} listens; re-reading the library, whose tags this version reads differently`
@@ -1574,7 +1616,7 @@ var Store = class {
       historyComplete: this.historyComplete,
       taggedTracks: [...this.taggedTracks],
       taggedArtists: [...this.taggedArtists],
-      playlistRuns: this.playlistRuns.slice(-200)
+      playlistRuns: this.playlistRuns
     };
     await mkdir(dirname(this.snapshotPath), { recursive: true });
     const tmp = `${this.snapshotPath}.${process.pid}.${++this.snapshotSeq}.tmp`;
@@ -1946,7 +1988,28 @@ var Store = class {
   }
   recordPlaylistRun(run) {
     this.playlistRuns.push(run);
-    if (this.playlistRuns.length > 200) this.playlistRuns = this.playlistRuns.slice(-200);
+    this.keyRuns();
+    const oldest = run.at - HISTORY_DAYS * 864e5;
+    this.playlistRuns = this.playlistRuns.filter((r) => r.at >= oldest);
+  }
+  /** Fill in song keys for runs that lack them, while their ids still resolve. */
+  keyRuns() {
+    for (const r of this.playlistRuns) {
+      if (r.keys) continue;
+      const keys = r.trackIds.flatMap((id) => {
+        const t = this.byId.get(id);
+        return t ? [songKey(t.artist, t.title)] : [];
+      });
+      if (keys.length) r.keys = keys;
+    }
+  }
+  /** When each song was last put into any rolling playlist, by song key. */
+  lastUsed() {
+    const out = /* @__PURE__ */ new Map();
+    for (const r of this.playlistRuns) {
+      for (const k of r.keys ?? []) out.set(k, Math.max(r.at, out.get(k) ?? 0));
+    }
+    return out;
   }
   /** The most recent revisions of one rolling playlist, or of all of them. */
   recentRuns(runs, playlist) {
@@ -1963,19 +2026,9 @@ var Store = class {
     }
     return [...counts.entries()].map(([mood, tracks]) => ({ mood, tracks })).sort((a, b) => b.tracks - a.tracks).slice(0, limit);
   }
-  /**
-   * Track ids the last `runs` revisions of one rolling playlist used.
-   *
-   * Scoped to a single playlist so each one avoids repeating itself. Pooling
-   * every rolling playlist's history instead would let a busy hourly list strip
-   * the candidates out from under all the others.
-   */
-  recentRunTrackIds(playlist, runs) {
-    const out = /* @__PURE__ */ new Set();
-    for (const r of this.recentRuns(runs, playlist)) {
-      for (const id of r.trackIds) out.add(id);
-    }
-    return out;
+  /** Song keys the last `runs` revisions of one rolling playlist used. */
+  recentRunKeys(playlist, runs) {
+    return new Set(this.recentRuns(runs, playlist).flatMap((r) => r.keys ?? []));
   }
 };
 
@@ -2163,7 +2216,7 @@ var searchShape = {
     playlist: z.string().describe("The rolling playlist's fixed title, e.g. 'daylist' or 'mix: chill'."),
     runs: z.number().int().min(1).describe("How many of its past revisions to exclude. ~6 for an hourly list.")
   }).optional().describe(
-    "Exclude everything the last N revisions of ONE rolling playlist used, so it moves on rather than repeating itself. Scoped to that playlist: what a different rolling list used is not excluded."
+    "Set this on every search that feeds a rolling playlist. Songs any rolling playlist used in the last REPEAT_WINDOW_DAYS (default 21) days are left out, and never-used songs come first, then the longest-rested. With the window set to 0, only the last N revisions of the named playlist are excluded."
   ),
   max_per_artist: z.number().int().optional().describe("Cap tracks per artist. Use 1-2 for playlists."),
   max_per_album: z.number().int().optional(),
@@ -2648,7 +2701,7 @@ server.registerTool(
             description: r.description,
             tracks: r.trackIds.length
           })),
-          rotation_note: "Pass exclude_recent_runs to search_tracks, naming the playlist you are about to write and how many of its past revisions to skip (6 suits an hourly list), so it moves on instead of repeating itself."
+          rotation_note: "Pass exclude_recent_runs to search_tracks, naming the playlist you are about to write, so songs used lately by any rolling playlist are left out."
         }
       );
     }

@@ -25,6 +25,7 @@ import {
   ListenBrainz,
   dedupeListens,
   matchKey,
+  songKey,
   norm,
   primaryArtist,
   type Listen,
@@ -111,7 +112,12 @@ export interface PlaylistRun {
   playlist: string;
   description?: string;
   trackIds: string[];
+  /** `songKey` of each track, so history outlives a change of server ids. */
+  keys?: string[];
 }
+
+/** Runs older than this are dropped from the history. */
+const HISTORY_DAYS = 180;
 
 /**
  * What gets persisted between restarts.
@@ -410,6 +416,7 @@ export class Store {
         };
       });
       this.build(s.songs ?? []);
+      this.keyRuns();
       if (migrating) {
         log(
           `snapshot: v${s.version} migrated for its ${this.listens.length} listens; ` +
@@ -494,7 +501,7 @@ export class Store {
       historyComplete: this.historyComplete,
       taggedTracks: [...this.taggedTracks],
       taggedArtists: [...this.taggedArtists],
-      playlistRuns: this.playlistRuns.slice(-200),
+      playlistRuns: this.playlistRuns,
     };
     await mkdir(dirname(this.snapshotPath), { recursive: true });
     // A UNIQUE temp name per write. A fixed one is only atomic single-threaded:
@@ -926,7 +933,30 @@ export class Store {
 
   recordPlaylistRun(run: PlaylistRun): void {
     this.playlistRuns.push(run);
-    if (this.playlistRuns.length > 200) this.playlistRuns = this.playlistRuns.slice(-200);
+    this.keyRuns();
+    const oldest = run.at - HISTORY_DAYS * 86_400_000;
+    this.playlistRuns = this.playlistRuns.filter((r) => r.at >= oldest);
+  }
+
+  /** Fill in song keys for runs that lack them, while their ids still resolve. */
+  private keyRuns(): void {
+    for (const r of this.playlistRuns) {
+      if (r.keys) continue;
+      const keys = r.trackIds.flatMap((id) => {
+        const t = this.byId.get(id);
+        return t ? [songKey(t.artist, t.title)] : [];
+      });
+      if (keys.length) r.keys = keys;
+    }
+  }
+
+  /** When each song was last put into any rolling playlist, by song key. */
+  lastUsed(): Map<string, number> {
+    const out = new Map<string, number>();
+    for (const r of this.playlistRuns) {
+      for (const k of r.keys ?? []) out.set(k, Math.max(r.at, out.get(k) ?? 0));
+    }
+    return out;
   }
 
   /** The most recent revisions of one rolling playlist, or of all of them. */
@@ -951,18 +981,8 @@ export class Store {
       .slice(0, limit);
   }
 
-  /**
-   * Track ids the last `runs` revisions of one rolling playlist used.
-   *
-   * Scoped to a single playlist so each one avoids repeating itself. Pooling
-   * every rolling playlist's history instead would let a busy hourly list strip
-   * the candidates out from under all the others.
-   */
-  recentRunTrackIds(playlist: string, runs: number): Set<string> {
-    const out = new Set<string>();
-    for (const r of this.recentRuns(runs, playlist)) {
-      for (const id of r.trackIds) out.add(id);
-    }
-    return out;
+  /** Song keys the last `runs` revisions of one rolling playlist used. */
+  recentRunKeys(playlist: string, runs: number): Set<string> {
+    return new Set(this.recentRuns(runs, playlist).flatMap((r) => r.keys ?? []));
   }
 }

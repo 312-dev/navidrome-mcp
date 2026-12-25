@@ -336,6 +336,22 @@ export function norm(s: string): string {
     .trim();
 }
 
+/**
+ * Identity of a song for repeat prevention: primary artist plus title, without
+ * trailing "(...)" or "[...]" qualifiers. A server id changes when a library is
+ * re-imported and differs between two copies of one song, so it cannot answer
+ * "has this been used".
+ */
+export function songKey(artist: string, title: string): string {
+  let t = title;
+  for (;;) {
+    const cut = t.replace(/\s*(\([^()]*\)|\[[^[\]]*\])\s*$/, "");
+    if (cut === t || !cut.trim()) break;
+    t = cut;
+  }
+  return `${primaryArtist(artist)}\u0000${norm(t) || t.toLowerCase()}`;
+}
+
 /** Artists as scrobbled can be "A • B" or "A feat. B"; take the primary. */
 export function primaryArtist(s: string): string {
   return norm(
