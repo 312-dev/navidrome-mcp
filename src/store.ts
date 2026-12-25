@@ -16,6 +16,7 @@
  * unreadable the server simply re-syncs.
  */
 
+import { readFileSync } from "node:fs";
 import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { LastFm, type Tag } from "./lastfm.js";
@@ -692,6 +693,7 @@ export class Store {
       }
     }
 
+    const overlay = this.moodOverlay();
     this.tracks = songs.map((s) => {
       const genres =
         Array.isArray(s.genres) && s.genres.length
@@ -732,13 +734,28 @@ export class Store {
         hourHist: [],
         dowHist: [],
         nkey: matchKey(primaryArtist(artist), title),
-        mood: moodFromTags(s.tags) ?? undefined,
+        mood: moodFromTags(s.tags) ?? moodFromTags(overlay[songKey(artist, title)]) ?? undefined,
       } satisfies Track;
     });
 
     this.byId = new Map(this.tracks.map((t) => [t.id, t]));
     this.applyTags();
     this.applyListenStats();
+  }
+
+  /**
+   * Mood labels kept beside the index, for songs whose files carry none (a
+   * read-only library, or a format the tagger cannot write). Optional
+   * `mood-overlay.json` in the data directory: song key to the same tag map the
+   * files would carry. A song's own tags win.
+   */
+  private moodOverlay(): Record<string, Record<string, string[]>> {
+    try {
+      return JSON.parse(readFileSync(join(this.opts.dataDir, "mood-overlay.json"), "utf8"));
+    } catch (e) {
+      if ((e as NodeJS.ErrnoException).code !== "ENOENT") log(`mood overlay ignored: ${(e as Error).message}`);
+      return {};
+    }
   }
 
   private applyTags(): void {

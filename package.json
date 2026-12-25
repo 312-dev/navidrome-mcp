@@ -20,7 +20,8 @@
     "check:vocab": "tsx scripts/check-vocabulary.ts",
     "check:dedupe": "tsx scripts/check-dedupe.ts",
     "check:source": "tsx scripts/check-source.ts",
-    "check:repeats": "tsx scripts/check-repeats.ts"
+    "check:repeats": "tsx scripts/check-repeats.ts",
+    "check:overlay": "tsx scripts/check-overlay.ts"
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.27.0",

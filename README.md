@@ -82,6 +82,12 @@ Keeping a second labelling path here as a fallback would mean maintaining the sa
 vocabulary in two languages and shipping two answers to one question. There is deliberately
 no fallback.
 
+Some songs can never be tagged in their files: the plugin writes FLAC only, and a library may
+be mounted read-only. Labels made elsewhere for those can sit in `mood-overlay.json` in the
+data directory, an object from song key (`songKey` in `src/listenbrainz.ts`: primary artist
+and title) to the same tag map a file would carry. The server only reads it, a song's own
+tags win, and a change takes effect on the next start or library re-read.
+
 What the plugin writes, per track: **energy, valence, intensity, acousticness, density, how
 fast it feels, whether it is sung, two to four vocabulary terms, the times of day it fits,
 the vibe regions it falls in, and for a track in none of them, the region it came closest

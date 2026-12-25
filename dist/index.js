@@ -1165,6 +1165,7 @@ function brief(t) {
 }
 
 // src/store.ts
+import { readFileSync } from "fs";
 import { mkdir, readFile, rename, rm, writeFile } from "fs/promises";
 import { dirname, join } from "path";
 
@@ -1777,6 +1778,7 @@ var Store = class {
         else vibeOf.set(id, [name]);
       }
     }
+    const overlay = this.moodOverlay();
     this.tracks = songs.map((s) => {
       const genres = Array.isArray(s.genres) && s.genres.length ? s.genres.map((g) => String(g.name)).filter(Boolean) : s.genre ? [String(s.genre)] : [];
       const id = String(s.id);
@@ -1812,12 +1814,26 @@ var Store = class {
         hourHist: [],
         dowHist: [],
         nkey: matchKey(primaryArtist(artist), title),
-        mood: moodFromTags(s.tags) ?? void 0
+        mood: moodFromTags(s.tags) ?? moodFromTags(overlay[songKey(artist, title)]) ?? void 0
       };
     });
     this.byId = new Map(this.tracks.map((t) => [t.id, t]));
     this.applyTags();
     this.applyListenStats();
+  }
+  /**
+   * Mood labels kept beside the index, for songs whose files carry none (a
+   * read-only library, or a format the tagger cannot write). Optional
+   * `mood-overlay.json` in the data directory: song key to the same tag map the
+   * files would carry. A song's own tags win.
+   */
+  moodOverlay() {
+    try {
+      return JSON.parse(readFileSync(join(this.opts.dataDir, "mood-overlay.json"), "utf8"));
+    } catch (e) {
+      if (e.code !== "ENOENT") log2(`mood overlay ignored: ${e.message}`);
+      return {};
+    }
   }
   applyTags() {
     for (const t of this.tracks) {
